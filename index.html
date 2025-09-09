@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Histórico de Conversas</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, addDoc, setDoc, updateDoc, onSnapshot, collection, query, where } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        setLogLevel('debug');
+
+        // Variáveis globais do ambiente do canvas
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let db, auth, userId;
+        let selectedConversationId = null;
+
+        // Dados de exemplo para popular o Firestore na primeira execução
+        const exampleConversations = [
+            { id: 'marlon-1', name: 'Marlon Vicente', phone: '7443417841', messages: [
+                { type: 'client', text: 'Eu preciso de um manipulado pra ganhar força no treino', timestamp: '04/09/2025 13:36:06' },
+                { type: 'agent', text: '💪 Perfeito! Para ganhar força no treino, existem alguns suplementos manipulados que podem te ajudar bastante. Para te recomendar os mais adequados, preciso de algumas informações...', timestamp: '04/09/2025 13:36:06' },
+                { type: 'client', text: 'Então, seria pra energia mesmo', timestamp: '04/09/2025 13:39:03' },
+                { type: 'agent', text: 'Ok, vamos focar em suplementos para te dar mais energia nos treinos. Para te recomendar o mais adequado, preciso saber: Qual o tipo de treino que você faz? (musculação, corrida, etc)', timestamp: '04/09/2025 13:39:03' },
+                { type: 'client', text: 'O que você tem disponivel pra venda?', timestamp: '04/09/2025 14:15:11' },
+                { type: 'agent', text: 'Para te mostrar o que temos disponível, preciso de algumas informações. Você busca algo para melhorar o sono, aumentar a energia, melhorar a imunidade, ou tem alguma outra necessidade? Me conte um pouco mais para poder te ajudar a encontrar o produto ideal.', timestamp: '04/09/2025 14:15:11' },
+                { type: 'client', text: 'Melhorar o sono', timestamp: '04/09/2025 18:15:11' },
+                { type: 'agent', text: 'Para te ajudar a melhorar o sono, recomendo o nosso Suplemento Natural para Sono Tranquilo. Ele contém Melatonina 3mg, Passiflora 50mg, 5HTP 75mg, L-Teanina 200mg e Valeriana 100mg, atuando em sinergia para proporcionar um sono mais tranquilo e reparador.', timestamp: '04/09/2025 18:15:11' },
+            ]},
+            { id: 'another-user-2', name: 'Ana Souza', phone: '9987654321', messages: [
+                { type: 'client', text: 'Olá, gostaria de saber sobre o status do meu pedido.', timestamp: '05/09/2025 09:30:00' },
+                { type: 'agent', text: 'Olá Ana! Para verificar o status do seu pedido, por favor, me informe o número dele.', timestamp: '05/09/2025 09:31:00' },
+                { type: 'client', text: 'O número é #12345.', timestamp: '05/09/2025 09:35:00' },
+                { type: 'agent', text: 'Obrigado! Seu pedido #12345 foi enviado e está a caminho. A previsão de entrega é 10/09/2025.', timestamp: '05/09/2025 09:37:00' },
+            ]}
+        ];
+
+        // Função para inicializar o Firebase e o aplicativo
+        const initApp = async () => {
+            try {
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                // O Canvas fornece um token de autenticação, use-o para login
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        document.getElementById('userIdDisplay').innerText = `ID do Usuário: ${userId}`;
+                        console.log('Usuário autenticado:', userId);
+                        
+                        const conversationsRef = collection(db, `artifacts/${appId}/public/data/conversations`);
+                        const querySnapshot = await getDoc(doc(conversationsRef, exampleConversations[0].id));
+                        if (!querySnapshot.exists()) {
+                            console.log("Populando o banco de dados com dados de exemplo...");
+                            for (const convo of exampleConversations) {
+                                await setDoc(doc(conversationsRef, convo.id), {
+                                    name: convo.name,
+                                    phone: convo.phone,
+                                    messages: convo.messages,
+                                });
+                            }
+                            console.log("Dados de exemplo carregados.");
+                        }
+
+                        setupRealtimeListeners();
+                    } else {
+                        console.log('Nenhum usuário logado.');
+                        document.getElementById('userIdDisplay').innerText = `ID do Usuário: Não Logado`;
+                    }
+                });
+
+            } catch (error) {
+                console.error("Erro ao inicializar o Firebase ou autenticar:", error);
+                document.getElementById('userIdDisplay').innerText = `ID do Usuário: Erro`;
+            }
+        };
+        
+        // Configura o listener em tempo real para as conversas
+        const setupRealtimeListeners = () => {
+            const conversationsRef = collection(db, `artifacts/${appId}/public/data/conversations`);
+            onSnapshot(conversationsRef, (snapshot) => {
+                const conversationsList = [];
+                snapshot.forEach(doc => {
+                    const data = doc.data();
+                    conversationsList.push({ id: doc.id, ...data });
+                });
+                renderConversationList(conversationsList);
+            }, (error) => {
+                console.error("Erro ao carregar conversas:", error);
+            });
+        };
+
+        const parseCSV = (text) => {
+            const conversationsMap = new Map();
+            const allLines = text.split(/\r?\n/);
+            
+            let i = 0;
+            // Pula linhas em branco no início
+            while (i < allLines.length && allLines[i].trim() === '') {
+                i++;
+            }
+            if (i >= allLines.length) return []; // Arquivo vazio
+
+            const headers = allLines[i++].split(',').map(h => h.trim().replace(/"/g, ''));
+            
+            let currentLine = '';
+            while (i < allLines.length) {
+                currentLine += (i > 0 && allLines[i-1].trim() !== '' ? '\n' : '') + allLines[i];
+                
+                let inQuote = (currentLine.match(/"/g) || []).length % 2 !== 0;
+
+                if (!inQuote) {
+                    const values = [];
+                    let start = 0;
+                    let j = 0;
+                    let inFieldQuote = false;
+
+                    while (j < currentLine.length) {
+                        if (currentLine[j] === '"') {
+                            inFieldQuote = !inFieldQuote;
+                        }
+                        if (currentLine[j] === ',' && !inFieldQuote) {
+                            values.push(currentLine.substring(start, j).replace(/^"|"$/g, '').trim());
+                            start = j + 1;
+                        }
+                        j++;
+                    }
+                    values.push(currentLine.substring(start, j).replace(/^"|"$/g, '').trim());
+
+                    if (values.length !== headers.length) {
+                        console.warn(`Pulando linha mal formatada (colunas incorretas): ${currentLine}`);
+                    } else {
+                        const row = headers.reduce((obj, header, k) => {
+                            obj[header] = values[k] || '';
+                            return obj;
+                        }, {});
+
+                        const name = row['Nome Cliente'];
+                        const phone = row['Numero Cliente'];
+                        const clientMessage = row['Mensagem Cliente'];
+                        const agentMessage = row['Resposta'];
+                        const timestamp = `${row['Data']} ${row['Hora']}`;
+                        
+                        const key = `${name}-${phone}`;
+                        if (name && phone && !conversationsMap.has(key)) {
+                            conversationsMap.set(key, {
+                                id: key,
+                                name: name,
+                                phone: phone,
+                                messages: []
+                            });
+                        }
+                        const conversation = conversationsMap.get(key);
+
+                        if (conversation) {
+                            if (clientMessage) {
+                                conversation.messages.push({
+                                    type: 'client',
+                                    text: clientMessage.replace(/""/g, '"').replace(/\\n/g, '\n'),
+                                    timestamp: timestamp
+                                });
+                            }
+                            if (agentMessage) {
+                                conversation.messages.push({
+                                    type: 'agent',
+                                    text: agentMessage.replace(/""/g, '"').replace(/\\n/g, '\n'),
+                                    timestamp: timestamp
+                                });
+                            }
+                        }
+                    }
+                    
+                    currentLine = '';
+                }
+                
+                i++;
+            }
+            
+            const conversations = Array.from(conversationsMap.values());
+            conversations.forEach(convo => {
+                convo.messages.sort((a, b) => {
+                    const dateA = new Date(a.timestamp);
+                    const dateB = new Date(b.timestamp);
+                    if (isNaN(dateA.getTime()) || isNaN(dateB.getTime())) {
+                        return 0;
+                    }
+                    return dateA - dateB;
+                });
+            });
+            return conversations;
+        };
+
+        const handleFileUpload = (event) => {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const text = e.target.result;
+                const uploadedConversations = parseCSV(text);
+                renderConversationList(uploadedConversations);
+            };
+            reader.readAsText(file);
+        };
+        
+        /**
+         * Formata o texto da mensagem para incluir quebras de linha e links clicáveis.
+         * @param {string} text O texto original da mensagem.
+         * @returns {string} O texto formatado com HTML.
+         */
+        const formatMessageText = (text) => {
+            // Converte quebras de linha para tags <br>
+            let formattedText = text.replace(/\n/g, '<br>');
+
+            // Converte links Markdown [texto](url) para tags <a>
+            const markdownLinkRegex = /\[([^\]]+)\]\(([^)]+)\)/g;
+            formattedText = formattedText.replace(markdownLinkRegex, (match, linkText, url) => {
+                return `<a href="${url}" class="text-blue-400 hover:text-blue-300 underline" target="_blank">${linkText}</a>`;
+            });
+
+            return formattedText;
+        };
+
+        // Renderiza a lista de conversas na barra lateral
+        const renderConversationList = (conversations) => {
+            const conversationsListEl = document.getElementById('conversationsList');
+            conversationsListEl.innerHTML = '';
+            
+            conversations.forEach(convo => {
+                const li = document.createElement('li');
+                li.className = `p-4 flex items-center justify-between cursor-pointer rounded-lg mb-2 transition-colors duration-200 
+                                ${selectedConversationId === convo.id ? 'bg-gray-700 text-white' : 'bg-gray-800 text-gray-300 hover:bg-gray-700'}`;
+                li.innerHTML = `
+                    <div>
+                        <div class="font-bold text-lg">${convo.name}</div>
+                        <div class="text-sm text-gray-400">${convo.phone}</div>
+                    </div>
+                    <span class="text-xs text-gray-500">${convo.messages.length} mensagens</span>
+                `;
+                li.onclick = () => {
+                    selectedConversationId = convo.id;
+                    renderChatWindow(convo);
+                    renderConversationList(conversations); 
+                };
+                conversationsListEl.appendChild(li);
+
+                if (!selectedConversationId) {
+                    li.click();
+                }
+            });
+        };
+
+        // Renderiza a janela de chat
+        const renderChatWindow = (conversation) => {
+            const chatHeader = document.getElementById('chatHeader');
+            const chatMessages = document.getElementById('chatMessages');
+            chatHeader.innerHTML = `
+                <div class="flex items-center space-x-3">
+                    <div class="w-10 h-10 rounded-full bg-blue-500 text-white flex items-center justify-center font-bold text-lg">
+                        ${conversation.name.charAt(0)}
+                    </div>
+                    <div>
+                        <h2 class="font-bold text-xl">${conversation.name}</h2>
+                        <p class="text-sm text-gray-400">${conversation.phone}</p>
+                    </div>
+                </div>
+            `;
+            chatMessages.innerHTML = '';
+            
+            conversation.messages.forEach(msg => {
+                const isClient = msg.type === 'client';
+                const messageBubble = document.createElement('div');
+                messageBubble.className = `flex mb-4 p-3 rounded-lg max-w-2/3 ${isClient ? 'justify-start' : 'justify-end'}`;
+                
+                const bubbleContent = document.createElement('div');
+                bubbleContent.className = `rounded-lg p-3 ${isClient ? 'bg-gray-200 text-gray-800' : 'bg-green-600 text-white'}`;
+                bubbleContent.innerHTML = `
+                    <p class="mb-1 text-sm">${formatMessageText(msg.text)}</p>
+                    <span class="block text-right text-xs mt-1 ${isClient ? 'text-gray-500' : 'text-gray-200'}">${msg.timestamp}</span>
+                `;
+
+                messageBubble.appendChild(bubbleContent);
+                chatMessages.appendChild(messageBubble);
+            });
+
+            chatMessages.scrollTop = chatMessages.scrollHeight;
+        };
+
+        window.onload = () => {
+            initApp();
+            document.getElementById('csvFileInput').addEventListener('change', handleFileUpload);
+        };
+    </script>
+</head>
+<body class="bg-gray-900 text-white font-sans">
+    <div class="container mx-auto p-4 flex flex-col md:flex-row h-screen">
+        <!-- Barra Lateral de Conversas -->
+        <div class="md:w-1/3 w-full bg-gray-900 border-r border-gray-700 md:border-r-0 md:mr-4 p-4 rounded-lg flex flex-col">
+            <h1 class="text-2xl font-bold mb-4">Conversas</h1>
+            
+            <div id="userIdDisplay" class="text-xs text-gray-500 mb-4"></div>
+
+            <!-- Seção de Upload de CSV -->
+            <div class="mb-4">
+                <label for="csvFileInput" class="block text-sm font-medium text-gray-300 mb-2">Carregar arquivo CSV</label>
+                <input type="file" id="csvFileInput" accept=".csv" class="block w-full text-sm text-gray-400
+                  file:mr-4 file:py-2 file:px-4
+                  file:rounded-full file:border-0
+                  file:text-sm file:font-semibold
+                  file:bg-blue-500 file:text-white
+                  hover:file:bg-blue-600"/>
+            </div>
+
+            <ul id="conversationsList" class="flex-grow overflow-y-auto">
+                <!-- Lista de conversas será renderizada aqui -->
+            </ul>
+        </div>
+
+        <!-- Janela do Chat -->
+        <div class="md:w-2/3 w-full bg-gray-800 p-6 rounded-lg shadow-lg flex flex-col mt-4 md:mt-0">
+            <div id="chatHeader" class="border-b border-gray-700 pb-4 mb-4">
+                <!-- Cabeçalho do chat será renderizado aqui -->
+                <h2 class="text-xl font-semibold">Selecione uma conversa</h2>
+            </div>
+            
+            <div id="chatMessages" class="flex-grow overflow-y-auto space-y-4">
+                <!-- Mensagens do chat serão renderizadas aqui -->
+            </div>
+        </div>
+    </div>
+</body>
+</html>
